@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/k057ya/go-metrics/internal/service"
+	"go.uber.org/zap"
 )
 
 type SignedResponseWriter struct {
@@ -27,7 +28,7 @@ func (srw *SignedResponseWriter) WriteHeader(statusCode int) {
 	}
 }
 
-func CheckAndSign(signatureKey string, log Logger) func(http.Handler) http.Handler {
+func CheckAndSign(signatureKey string, log *zap.SugaredLogger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		signFn := func(w http.ResponseWriter, r *http.Request) {
 
