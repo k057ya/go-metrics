@@ -5,16 +5,13 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"go.uber.org/zap"
 )
 
 type compressedWriter struct {
 	w  http.ResponseWriter
 	zw *gzip.Writer
-}
-
-type Logger interface {
-	Warnw(message string, params ...any)
-	Errorw(message string, params ...any)
 }
 
 func (c compressedWriter) Header() http.Header {
@@ -50,13 +47,13 @@ func (c compressedReader) Close() error {
 	return c.zr.Close()
 }
 
-func Compress(log Logger) func (http.Handler) http.Handler {
+func Compress(log *zap.SugaredLogger) func (http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return compress(next, log)
 	}
 }
 
-func compress(next http.Handler, log Logger) http.Handler {
+func compress(next http.Handler, log *zap.SugaredLogger) http.Handler {
 	compressFn := func(w http.ResponseWriter, r *http.Request) {
 
 		ow := w
