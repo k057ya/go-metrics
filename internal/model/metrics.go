@@ -47,38 +47,21 @@ func (metrics *Metrics) URL() string {
 }
 
 func (metrics *Metrics) Parse(v string) error {
-	var (
-		gaugeVal   float64
-		counterVal int64
-		err        error
-	)
-	isFinite := func(num float64) bool {
-		return !math.IsInf(num, 0) && !math.IsNaN(num)
-	}
 	switch metrics.MType {
 	case MetricsTypeCounter:
-		counterVal, err = strconv.ParseInt(v, 10, 64)
+		counterVal, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
-			break
-		}
-		if !isFinite(float64(counterVal)) {
-			err = errors.New("counter value is NaN or Inf")
+			return errors.New("invalid metric value")
 		}
 		metrics.Delta = &counterVal
 	case MetricsTypeGauge:
-		gaugeVal, err = strconv.ParseFloat(v, 64)
-		if err != nil {
-			break
-		}
-		if !isFinite(gaugeVal) {
-			err = errors.New("gauge value is NaN or Inf")
+		gaugeVal, err := strconv.ParseFloat(v, 64)
+		if err != nil || math.IsInf(gaugeVal, 0) || math.IsNaN(gaugeVal) {
+			return errors.New("invalid metric value")
 		}
 		metrics.Value = &gaugeVal
 	default:
 		return errors.New("invalid metric type")
-	}
-	if err != nil {
-		return errors.New("invalid metric value")
 	}
 	return nil
 }

@@ -2,7 +2,6 @@ package agent
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-resty/resty/v2"
+	"github.com/k057ya/go-metrics/internal/compression"
 	"github.com/k057ya/go-metrics/internal/config"
 	"github.com/k057ya/go-metrics/internal/errorshandler"
 	"github.com/k057ya/go-metrics/internal/model"
@@ -55,20 +55,21 @@ func (c *HTTPClient) signRequestsWithKey(key string) {
 }
 
 func (c *HTTPClient) useGzip() {
+	var writers compression.WriterCache
 	c.OnBeforeRequest(func(_ *resty.Client, request *resty.Request) error {
 		body, ok := request.Body.([]byte)
 		if !ok {
 			return fmt.Errorf("expected []byte body, got %T", request.Body)
 		}
 		var compressed bytes.Buffer
-		gzw := gzip.NewWriter(&compressed)
-		_, err := gzw.Write(body)
-		if err != nil {
-			return err
+		gzw := writers.Acquire(&compressed)
+		_, writeErr := gzw.Write(body)
+		closeErr := writers.Release(gzw)
+		if writeErr != nil {
+			return writeErr
 		}
-		err = gzw.Close()
-		if err != nil {
-			return err
+		if closeErr != nil {
+			return closeErr
 		}
 
 		request.
@@ -110,7 +111,7 @@ func (c *HTTPClient) RequestContext(ctx context.Context, url string, body []byte
 
 type Agent struct {
 	Client         HTTPClient
-	Log			   *zap.SugaredLogger
+	Log            *zap.SugaredLogger
 	PollInterval   time.Duration
 	ReportInterval time.Duration
 	PollCount      int64
@@ -142,7 +143,7 @@ func New(
 			clientAddress,
 			clientKey,
 		),
-		Log: log,
+		Log:            log,
 		PollInterval:   pollInterval,
 		ReportInterval: reportInterval,
 		WorkerCount:    workers,
@@ -179,7 +180,7 @@ func Run(ctx context.Context, agent Agent) error {
 	}
 
 	for id := range agent.WorkerCount {
-		wg.Go(func() { agent.worker(sendCtx, id, bchan, agent.Log.Named("agent-worker-" + strconv.Itoa(id))) })
+		wg.Go(func() { agent.worker(sendCtx, id, bchan, agent.Log.Named("agent-worker-"+strconv.Itoa(id))) })
 	}
 	workersDone := make(chan struct{})
 	go func() {
@@ -327,7 +328,7 @@ func sendBatch(ctx context.Context, mlist []Metric, client HTTPClient, log *zap.
 		return 0, err
 	}
 
-	var metrics []model.Metrics
+	metrics := make([]model.Metrics, 0, len(mlist))
 	for _, m := range mlist {
 		metric := model.Metrics{
 			ID:    m.ID,
