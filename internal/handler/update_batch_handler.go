@@ -10,6 +10,9 @@ import (
 	"go.uber.org/zap"
 )
 
+// UpdateBatchHandler обрабатывает POST /updates/ с массивом метрик в формате JSON.
+// В ответе возвращает сохранённые значения или null, если обновлений нет.
+// При ошибке чтения, разбора или сохранения пакета возвращает 400.
 func UpdateBatchHandler(resp http.ResponseWriter, req *http.Request, storage repository.StorageWriter, log *zap.SugaredLogger) {
 
 	var mlist []model.Metrics

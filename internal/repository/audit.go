@@ -9,22 +9,30 @@ import (
 	"go.uber.org/zap"
 )
 
+// Listener принимает события аудита. Реализация должна поддерживать
+// одновременную запись нескольких событий.
 type Listener interface {
+	// WriteEvent передаёт событие получателю аудита.
 	WriteEvent(e AuditEvent) error
 }
 
+// AuditEvent содержит время успешного обновления, имена метрик и IP-адрес клиента.
 type AuditEvent struct {
 	Time    time.Time `json:"ts"`
 	Updated []string  `json:"metrics"`
 	IP      string    `json:"ip_address"`
 }
 
+// AuditableStorage оборачивает [Storage] и асинхронно уведомляет подписчиков
+// об успешных обновлениях. Ошибки подписчиков попадают в журнал Log.
 type AuditableStorage struct {
 	listeners []Listener
 	Storage
 	Log *zap.SugaredLogger
 }
 
+// BatchUpdate записывает пакет и при успехе формирует одно событие
+// с именами всех метрик, которые вернуло хранилище.
 func (s *AuditableStorage) BatchUpdate(ctx context.Context, mlist []model.Metrics) ([]model.Metrics, error) {
 	updated, err := s.Storage.BatchUpdate(ctx, mlist)
 	if err != nil {
@@ -37,6 +45,7 @@ func (s *AuditableStorage) BatchUpdate(ctx context.Context, mlist []model.Metric
 	return updated, err
 }
 
+// Update записывает метрику и при успехе уведомляет подписчиков.
 func (s *AuditableStorage) Update(ctx context.Context, key string, metrics model.Metrics) (model.Metrics, error) {
 	m, err := s.Storage.Update(ctx, key, metrics)
 	if err != nil {
@@ -49,6 +58,7 @@ func (s *AuditableStorage) Update(ctx context.Context, key string, metrics model
 	return m, err
 }
 
+// AddListener регистрирует получателя событий до начала обработки запросов.
 func (s *AuditableStorage) AddListener(l Listener) {
 	s.listeners = append(s.listeners, l)
 }

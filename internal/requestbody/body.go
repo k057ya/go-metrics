@@ -12,6 +12,9 @@ type buffered struct {
 	io.Closer
 }
 
+// Bytes читает оставшееся тело запроса и сохраняет его в буфере r.Body.
+// Повторные вызовы возвращают непрочитанную часть того же буфера без копирования.
+// Вызывающий код не должен изменять возвращённые байты.
 func Bytes(r *http.Request) ([]byte, error) {
 	if body, ok := r.Body.(*buffered); ok {
 		return body.Bytes(), nil

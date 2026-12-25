@@ -1,3 +1,4 @@
+// Command server принимает HTTP-запросы на запись и чтение метрик.
 package main
 
 import (
@@ -19,6 +20,7 @@ import (
 	"go.uber.org/zap"
 )
 
+// EnvConfig содержит параметры сервера, прочитанные из переменных окружения.
 type EnvConfig struct {
 	Address       string `env:"ADDRESS"`
 	StoreInterval string `env:"STORE_INTERVAL"`
@@ -92,7 +94,7 @@ func newRouter(storage repository.Storage, signatureKey string, log *zap.Sugared
 
 	// - gzip compression middleware
 	router.Use(middleware.Compress(log.Named("gzip")))
-	// If key provided - require and validate signature header, sign responses
+	// При наличии ключа проверяем переданные подписи и подписываем ответы.
 	if signatureKey != "" {
 		router.Use(middleware.CheckAndSign(signatureKey, log.Named("signer")))
 	}

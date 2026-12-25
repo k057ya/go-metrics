@@ -12,15 +12,18 @@ import (
 	"time"
 )
 
+// FileAuditListener дописывает события аудита в файл по одному JSON-объекту на строку.
 type FileAuditListener struct {
 	path string
 	mu   sync.Mutex
 }
 
+// NewFileAuditListener создаёт подписчика, который открывает path при записи события.
 func NewFileAuditListener(path string) *FileAuditListener {
 	return &FileAuditListener{path: path}
 }
 
+// WriteEvent добавляет событие в конец файла, при необходимости создавая файл.
 func (l *FileAuditListener) WriteEvent(event AuditEvent) (err error) {
 	data, err := json.Marshal(event)
 	if err != nil {
@@ -57,11 +60,14 @@ func (l *FileAuditListener) WriteEvent(event AuditEvent) (err error) {
 	return err
 }
 
+// HTTPAuditListener отправляет события аудита в формате JSON по HTTP.
 type HTTPAuditListener struct {
 	url    string
 	client *http.Client
 }
 
+// NewHTTPAuditListener создаёт подписчика с таймаутом 10 секунд.
+// Клиент не следует перенаправлениям.
 func NewHTTPAuditListener(url string) *HTTPAuditListener {
 	return &HTTPAuditListener{
 		url: url,
@@ -74,6 +80,8 @@ func NewHTTPAuditListener(url string) *HTTPAuditListener {
 	}
 }
 
+// WriteEvent отправляет событие методом POST и возвращает ошибку при сбое
+// запроса или коде ответа вне диапазона 2xx.
 func (l *HTTPAuditListener) WriteEvent(event AuditEvent) error {
 	data, err := json.Marshal(event)
 	if err != nil {

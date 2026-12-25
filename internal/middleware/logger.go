@@ -8,17 +8,21 @@ import (
 	"go.uber.org/zap"
 )
 
+// ResponseData хранит код ответа и число записанных байтов для журнала.
 type ResponseData struct {
 	size   int
 	status int
 }
 
+// LoggableResponseWriter собирает статистику ответа в [ResponseData]
+// при записи в исходный [http.ResponseWriter].
 type LoggableResponseWriter struct {
 	http.ResponseWriter
 	ResponseData *ResponseData
 	wroteHeader  bool
 }
 
+// WriteHeader передаёт код ответа и учитывает в статистике коды вне диапазона 1xx.
 func (lw LoggableResponseWriter) WriteHeader(code int) {
 	if lw.wroteHeader {
 		return
@@ -34,6 +38,7 @@ func (lw LoggableResponseWriter) WriteHeader(code int) {
 	lw.wroteHeader = true
 }
 
+// Write передаёт тело ответа и прибавляет число записанных байтов к размеру ответа.
 func (lw LoggableResponseWriter) Write(data []byte) (int, error) {
 	if !lw.wroteHeader {
 		lw.WriteHeader(http.StatusOK)
@@ -43,7 +48,8 @@ func (lw LoggableResponseWriter) Write(data []byte) (int, error) {
 	return written, err
 }
 
-// Log runs request and logs itself and returned response
+// Log записывает в журнал метод, путь, заголовки и тело запроса, время обработки,
+// код и размер ответа. При ошибке чтения тела возвращает 400.
 func Log(log *zap.SugaredLogger) func(next http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

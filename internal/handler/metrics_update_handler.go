@@ -11,6 +11,12 @@ import (
 	"go.uber.org/zap"
 )
 
+// UpdateMetricsHandler обновляет одну метрику и возвращает её новое значение в JSON.
+// Для counter сервер прибавляет delta к текущему значению, для gauge сохраняет новое value.
+//
+// POST /update/{type}/{metric}/{value} принимает параметры из URL при Content-Type
+// text/plain или без этого заголовка. POST /update/ с Content-Type application/json
+// принимает объект [model.Metrics] в теле запроса.
 func UpdateMetricsHandler(resp http.ResponseWriter, req *http.Request, storage repository.StorageWriter, log *zap.SugaredLogger) {
 
 	var metric model.Metrics

@@ -1,3 +1,4 @@
+// Command agent периодически собирает метрики и отправляет их на сервер.
 package main
 
 import (
@@ -16,6 +17,8 @@ import (
 	"go.uber.org/zap"
 )
 
+// EnvConfig содержит параметры агента из переменных окружения.
+// Интервалы сбора и отправки задаются в секундах.
 type EnvConfig struct {
 	Address        string `env:"ADDRESS"`
 	ReportInterval int    `env:"REPORT_INTERVAL"`
