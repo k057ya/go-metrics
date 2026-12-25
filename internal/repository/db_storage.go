@@ -17,7 +17,7 @@ import (
 
 type DBStorage struct {
 	connection *sql.DB
-	log *zap.SugaredLogger
+	log        *zap.SugaredLogger
 }
 
 func (storage *DBStorage) List(ctx context.Context) ([]model.Metrics, error) {
@@ -254,7 +254,7 @@ func NewDBStorage(dsn string, log *zap.SugaredLogger) (*DBStorage, error) {
 	}
 	var storage = &DBStorage{
 		connection: db,
-		log: log,
+		log:        log,
 	}
 	err = storage.Migrate(db)
 	return storage, err
