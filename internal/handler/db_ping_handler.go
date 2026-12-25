@@ -8,15 +8,19 @@ import (
 
 func PingDB(resp http.ResponseWriter, req *http.Request, storage repository.Storage) {
 
-	dbStorage, ok := storage.(*repository.DBStorage)
+	if audited, ok := storage.(*repository.AuditableStorage); ok {
+		storage = audited.Storage
+	}
 
-	if !ok || dbStorage == nil {
+	pinger, ok := storage.(repository.StorageDBPinger)
+
+	if !ok  {
 		http.Error(resp, "database storage is not configured",
 			http.StatusInternalServerError)
 		return
 	}
 
-	if err := dbStorage.Ping(req.Context()); err != nil {
+	if err := pinger.Ping(req.Context()); err != nil {
 		http.Error(resp, "database is unavailable",
 			http.StatusInternalServerError)
 		return
