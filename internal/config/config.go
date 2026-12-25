@@ -98,7 +98,7 @@ type Client struct {
 var (
 	DefaultPollInterval   = &ClientInterval{2 * time.Second}
 	DefaultReportInterval = &ClientInterval{10 * time.Second}
-	DefaultWorkerCount = 3
+	DefaultWorkerCount    = 3
 )
 
 var ClientConfig = Client{
@@ -137,3 +137,10 @@ type Signature struct {
 }
 
 var SignatureConfig = &Signature{}
+
+type AuditConfig struct {
+	File string
+	URL  string
+}
+
+var Audit = &AuditConfig{}

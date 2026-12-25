@@ -60,7 +60,7 @@ func (storage *MemStorage) Update(ctx context.Context, key string, metrics model
 	storage.dataMu.Lock()
 	defer storage.dataMu.Unlock()
 
-	if savedMetric, err := storage.get(ctx, key); err == nil {
+	if savedMetric, ok := storage.data[key]; ok {
 
 		if savedMetric.MType != metrics.MType {
 			return metrics, fmt.Errorf("metric type change is not supported: %s", savedMetric.MType)
@@ -102,6 +102,10 @@ func (storage *MemStorage) BatchUpdate(ctx context.Context, mlist []model.Metric
 			storage.log.Warnw("error updating storage", err)
 			continue
 		}
+		// Сохраняем nil (JSON null), если в пакете нет успешных обновлений.
+		if updated == nil {
+			updated = make([]model.Metrics, 0, len(mlist))
+		}
 		updated = append(updated, m)
 	}
 	return updated, nil
@@ -130,7 +134,7 @@ func (storage *MemStorage) Backup(data []model.Metrics) error {
 		storage.log.Errorw("error opening backup file", err)
 		return err
 	}
-	defer func(){
+	defer func() {
 		err = errors.Join(err, bak.Close())
 
 		if err != nil {
@@ -169,7 +173,7 @@ func (storage *MemStorage) Restore() error {
 		return err
 	}
 
-	defer func(){
+	defer func() {
 		err = errors.Join(err, bak.Close())
 		if err != nil {
 			storage.log.Errorw("error closing backup file", err)
@@ -250,17 +254,21 @@ func NewMemStorage(ctx context.Context, backupFilePath string, restore bool, bac
 
 	if !syncBackup {
 		go func() {
+			timer := time.NewTimer(backupInterval)
+			defer timer.Stop()
 			for {
-				time.Sleep(backupInterval)
+				select {
+				case <-ctx.Done():
+					return
+				case <-timer.C:
+				}
 				data, err := storage.List(ctx)
 				if err != nil {
 					storage.log.Errorw("unable to list storage", err)
-					continue
-				}
-				err = storage.Backup(data)
-				if err != nil {
+				} else if err := storage.Backup(data); err != nil {
 					storage.log.Errorw("unable to backup storage", err)
 				}
+				timer.Reset(backupInterval)
 			}
 		}()
 	}
