@@ -1,3 +1,4 @@
+// Command server принимает HTTP-запросы на запись и чтение метрик.
 package main
 
 import (
@@ -19,6 +20,7 @@ import (
 	"go.uber.org/zap"
 )
 
+// EnvConfig содержит параметры сервера, прочитанные из переменных окружения.
 type EnvConfig struct {
 	Address       string `env:"ADDRESS"`
 	StoreInterval string `env:"STORE_INTERVAL"`
@@ -26,14 +28,16 @@ type EnvConfig struct {
 	Restore       bool   `env:"RESTORE"`
 	DatabaseDsn   string `env:"DATABASE_DSN"`
 	SignatureKey  string `env:"KEY"`
+	AuditFile     string `env:"AUDIT_FILE"`
+	AuditURL      string `env:"AUDIT_URL"`
 }
 
 func main() {
 	// Init logger
 	log, err := logger.New("info")
 	if err != nil {
-    	fmt.Fprintln(os.Stderr, "cannot initialize logger:", err)
-     	return
+		fmt.Fprintln(os.Stderr, "cannot initialize logger:", err)
+		return
 	}
 	defer log.Sync()
 
@@ -48,6 +52,24 @@ func main() {
 	if err != nil {
 		log.Errorw("Error while initializing storage", zap.Error(err))
 		return
+	}
+
+	// Enable audit
+	if config.Audit.File != "" || config.Audit.URL != "" {
+		auditableStorage := &repository.AuditableStorage{
+			Storage: storage,
+			Log:     log.Named("audit"),
+		}
+
+		if config.Audit.File != "" {
+			auditableStorage.AddListener(repository.NewFileAuditListener(config.Audit.File))
+		}
+
+		if config.Audit.URL != "" {
+			auditableStorage.AddListener(repository.NewHTTPAuditListener(config.Audit.URL))
+		}
+
+		storage = auditableStorage
 	}
 
 	// Init router
@@ -65,12 +87,14 @@ func main() {
 func newRouter(storage repository.Storage, signatureKey string, log *zap.SugaredLogger) *chi.Mux {
 	router := chi.NewRouter()
 	// Add Middlewares:
+	// - client ip addr
+	router.Use(middleware.WithClientIP)
 	// - chi middleware to strip trailing slash
 	router.Use(chimiddleware.StripSlashes)
 
 	// - gzip compression middleware
 	router.Use(middleware.Compress(log.Named("gzip")))
-	// If key provided - require and validate signature header, sign responses
+	// При наличии ключа проверяем переданные подписи и подписываем ответы.
 	if signatureKey != "" {
 		router.Use(middleware.CheckAndSign(signatureKey, log.Named("signer")))
 	}
@@ -183,6 +207,15 @@ func parseEnv(log *zap.SugaredLogger) error {
 	if cfg.SignatureKey != "" {
 		config.SignatureConfig.Key = cfg.SignatureKey
 	}
+
+	if cfg.AuditFile != "" {
+		config.Audit.File = cfg.AuditFile
+	}
+
+	if cfg.AuditURL != "" {
+		config.Audit.URL = cfg.AuditURL
+	}
+
 	return nil
 }
 
@@ -200,5 +233,10 @@ func parseFlags(log *zap.SugaredLogger) {
 	flag.BoolVar(&config.StorageConfig.Restore, "r", false, "`true` if need to restore at startup")
 	flag.StringVar(&config.DatabaseConfig.Dsn, "d", "", "Database connection DSN string")
 	flag.StringVar(&config.SignatureConfig.Key, "k", "", "Key for signing requests")
+
+	// Audit
+	flag.StringVar(&config.Audit.File, "audit-file", "", "File path to write audit events")
+	flag.StringVar(&config.Audit.URL, "audit-url", "", "URL to send audit events")
+
 	flag.Parse()
 }

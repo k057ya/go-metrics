@@ -1,11 +1,16 @@
+// Package middleware дополняет HTTP-обработчики сервера журналированием,
+// сжатием, проверкой подписей и определением IP-адреса клиента.
 package middleware
 
 import (
+	"bufio"
 	"compress/gzip"
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
+	"github.com/k057ya/go-metrics/internal/compression"
 	"go.uber.org/zap"
 )
 
@@ -14,46 +19,39 @@ type compressedWriter struct {
 	zw *gzip.Writer
 }
 
+// Header возвращает заголовки исходного ответа.
 func (c compressedWriter) Header() http.Header {
 	return c.w.Header()
 }
 
+// Write записывает данные в поток gzip.
 func (c compressedWriter) Write(bytes []byte) (int, error) {
 	return c.zw.Write(bytes)
 }
 
+// WriteHeader устанавливает Content-Encoding gzip и отправляет код ответа.
 func (c compressedWriter) WriteHeader(statusCode int) {
 	c.w.Header().Set("Content-Encoding", "gzip")
 	c.w.WriteHeader(statusCode)
 }
 
-func (c compressedWriter) Close() error {
-	return c.zw.Close()
-}
-
 type compressedReader struct {
-	r  io.ReadCloser
-	zr *gzip.Reader
+	gzip.Reader
+	input bufio.Reader
 }
 
-func (c compressedReader) Read(p []byte) (n int, err error) {
-	return c.zr.Read(p)
-}
-
-func (c compressedReader) Close() error {
-	if err := c.r.Close(); err != nil {
-		return err
-	}
-	return c.zr.Close()
-}
-
-func Compress(log *zap.SugaredLogger) func (http.Handler) http.Handler {
+// Compress распаковывает тело запроса с Content-Encoding gzip и сжимает ответ,
+// если клиент указал gzip в Accept-Encoding. Обработка включена для запросов
+// с Content-Type application/json, text/html или без указания типа.
+func Compress(log *zap.SugaredLogger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return compress(next, log)
 	}
 }
 
 func compress(next http.Handler, log *zap.SugaredLogger) http.Handler {
+	var writers compression.WriterCache
+	var idleReader atomic.Pointer[compressedReader]
 	compressFn := func(w http.ResponseWriter, r *http.Request) {
 
 		ow := w
@@ -65,10 +63,10 @@ func compress(next http.Handler, log *zap.SugaredLogger) http.Handler {
 			a := r.Header.Get("Accept-Encoding")
 			if strings.Contains(a, "gzip") {
 				// replace writer
-				cw := &compressedWriter{w, gzip.NewWriter(w)}
+				cw := &compressedWriter{w, writers.Acquire(w)}
 				ow = cw
-				defer func(){
-					err := cw.Close()
+				defer func() {
+					err := writers.Release(cw.zw)
 					if err != nil {
 						log.Warnw("error closing writer", err)
 					}
@@ -77,8 +75,12 @@ func compress(next http.Handler, log *zap.SugaredLogger) http.Handler {
 
 			e := r.Header.Get("Content-Encoding")
 			if strings.Contains(e, "gzip") {
-				cr, err := gzip.NewReader(r.Body)
-				if err != nil {
+				cr := idleReader.Swap(nil)
+				if cr == nil {
+					cr = new(compressedReader)
+				}
+				cr.input.Reset(r.Body)
+				if err := cr.Reset(&cr.input); err != nil {
 					log.Warnw("Unable to read body as gzip",
 						"error", err,
 						"method", r.Method,
@@ -87,12 +89,21 @@ func compress(next http.Handler, log *zap.SugaredLogger) http.Handler {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				r.Body = &compressedReader{r.Body, cr}
+				original := r.Body
+				r.Body = struct {
+					io.Reader
+					io.Closer
+				}{cr, original}
 				defer func() {
-					err := cr.Close()
-					if err != nil {
+					r.Body = original
+					if err := cr.Close(); err != nil {
 						log.Warnw("error closing reader", err)
+						return
 					}
+					// Не удерживаем предыдущее тело запроса и его заголовок gzip.
+					cr.input.Reset(nil)
+					cr.Header = gzip.Header{}
+					idleReader.Store(cr)
 				}()
 			}
 

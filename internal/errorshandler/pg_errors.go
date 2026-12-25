@@ -10,16 +10,21 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// PostgresErrorClassifier применяет правила [ClassifyPgError] к ошибкам PostgreSQL.
 type PostgresErrorClassifier struct {
 	BaseClassifier
 }
 
+// NewPostgresErrorClassifier создаёт классификатор ошибок PostgreSQL.
 func NewPostgresErrorClassifier() *PostgresErrorClassifier {
 	return &PostgresErrorClassifier{
 		BaseClassifier: NewBaseClassifier(ClassifyPgError),
 	}
 }
 
+// ClassifyPgError определяет возможность повтора по ошибке драйвера или коду
+// PostgreSQL. Для [CommitError] повтор допустим только при известном откате
+// транзакции, чтобы не применить одно приращение счётчика дважды.
 func ClassifyPgError(err error) Classification {
 	if err == nil {
 		return NotApplicable
@@ -74,11 +79,16 @@ func ClassifyPgError(err error) Classification {
 	return NotApplicable
 }
 
+// CommitError оборачивает ошибку фиксации транзакции, когда результат
+// записи может быть неизвестен клиенту.
 type CommitError struct {
 	Err error
 }
 
+// Error добавляет к сообщению ошибки указание на этап фиксации транзакции.
 func (e *CommitError) Error() string { return fmt.Sprintf("commit: %v", e.Err) }
+
+// Unwrap возвращает исходную ошибку фиксации транзакции.
 func (e *CommitError) Unwrap() error { return e.Err }
 
 func classifyCommitError(err error) Classification {

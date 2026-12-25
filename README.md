@@ -42,3 +42,85 @@ git fetch template && git checkout template/v2 .github
 - **Clean Architecture**
 - **Hexagonal Architecture**
 - **Layered Architecture**
+
+## Профилирование и оптимизация
+
+```console
+$ pprof -top -diff_base=profiles/base.pprof profiles/result.pprof
+File: server.test
+Type: alloc_space
+Time: 2026-12-25 14:31:30 MSK
+Showing nodes accounting for -2260705.45kB, 91.55% of 2469287.09kB total
+Dropped 208 nodes (cum <= 12346.43kB)
+      flat  flat%   sum%        cum   cum%
+ -783216kB 31.72% 31.72%  -783216kB 31.72%  compress/flate.newFastEnc (inline)
+ -639360kB 25.89% 57.61%  -639360kB 25.89%  compress/flate.(*fastGen).addBlock
+ -527472kB 21.36% 78.97% -1459788.75kB 59.12%  compress/flate.NewWriter (inline)
+ -127872kB  5.18% 84.15% -932316.75kB 37.76%  compress/flate.(*compressor).init
+  -31968kB  1.29% 85.45%   -31968kB  1.29%  compress/flate.(*dictDecoder).init (inline)
+  -31500kB  1.28% 86.72%   -31500kB  1.28%  bytes.growSlice
+  -28872kB  1.17% 87.89%   -28872kB  1.17%  regexp.(*bitState).reset
+-27937.50kB  1.13% 89.02% -27940.76kB  1.13%  github.com/k057ya/go-metrics/internal/repository.(*MemStorage).BatchUpdate
+-18481.50kB  0.75% 89.77% -18481.50kB  0.75%  compress/flate.newHuffmanEncoder (inline)
+  -18375kB  0.74% 90.51% -18372.98kB  0.74%  io.ReadAll
+-12901.50kB  0.52% 91.04% -12901.50kB  0.52%  slices.Grow[go.shape.[]uint8,go.shape.uint8] (inline)
+-7523.72kB   0.3% 91.34% -39491.77kB  1.60%  compress/flate.NewReader
+-2747.25kB  0.11% 91.45% -21228.75kB  0.86%  compress/flate.newHuffmanBitWriter
+-1823.62kB 0.074% 91.53% -20630.59kB  0.84%  encoding/json/v2.makeStructArshaler.func2
+ -687.50kB 0.028% 91.55% -44312.67kB  1.79%  compress/gzip.NewReader (inline)
+   23.53kB 0.00095% 91.55% 18757.95kB  0.76%  github.com/k057ya/go-metrics/internal/requestbody.Bytes
+    8.70kB 0.00035% 91.55% -1208726.01kB 48.95%  github.com/k057ya/go-metrics/internal/middleware.compress.func1
+    0.05kB 1.9e-06% 91.55% -39491.72kB  1.60%  compress/gzip.(*Reader).readHeader
+   -0.05kB 1.9e-06% 91.55% -2289495.83kB 92.72%  github.com/go-resty/resty/v2.(*Client).execute
+   -0.05kB 1.9e-06% 91.55% -84712.26kB  3.43%  github.com/k057ya/go-metrics/internal/handler.UpdateBatchHandler
+   -0.05kB 1.9e-06% 91.55% -114750.09kB  4.65%  github.com/k057ya/go-metrics/internal/middleware.Log.func1.1
+         0     0% 91.55%   -31500kB  1.28%  bytes.(*Buffer).ReadFrom
+         0     0% 91.55%   -31500kB  1.28%  bytes.(*Buffer).grow
+         0     0% 91.55%  -639360kB 25.89%  compress/flate.(*Writer).Close (inline)
+         0     0% 91.55%  -639360kB 25.89%  compress/flate.(*compressor).close
+         0     0% 91.55%  -639360kB 25.89%  compress/flate.(*compressor).deflateFast
+         0     0% 91.55%  -639360kB 25.89%  compress/flate.(*fastEncL6).encode
+         0     0% 91.55% -43585.42kB  1.77%  compress/gzip.(*Reader).Reset
+         0     0% 91.55%  -639360kB 25.89%  compress/gzip.(*Writer).Close
+         0     0% 91.55% -1459788.75kB 59.12%  compress/gzip.(*Writer).Write
+         0     0% 91.55% -21394.48kB  0.87%  encoding/json.Marshal (inline)
+         0     0% 91.55% -12901.50kB  0.52%  encoding/json/internal/jsonwire.AppendQuote
+         0     0% 91.55% -21394.48kB  0.87%  encoding/json/v2.Marshal
+         0     0% 91.55% -20641.23kB  0.84%  encoding/json/v2.makeSliceArshaler.func2
+         0     0% 91.55%   -12948kB  0.52%  encoding/json/v2.makeStringArshaler.func1
+         0     0% 91.55% -21273.99kB  0.86%  encoding/json/v2.marshalEncode
+         0     0% 91.55% -1209376.14kB 48.98%  github.com/go-chi/chi/v5.(*Mux).ServeHTTP
+         0     0% 91.55% -84719.05kB  3.43%  github.com/go-chi/chi/v5.(*Mux).routeHTTP
+         0     0% 91.55% -1208726.01kB 48.95%  github.com/go-chi/chi/v5/middleware.StripSlashes.func1
+         0     0% 91.55% -1061449.59kB 42.99%  github.com/go-resty/resty/v2.(*Client).executeBefore
+         0     0% 91.55% -2289804.31kB 92.73%  github.com/go-resty/resty/v2.(*Request).Execute
+         0     0% 91.55% -2289804.31kB 92.73%  github.com/go-resty/resty/v2.(*Request).Post (inline)
+         0     0% 91.55% -29559.65kB  1.20%  github.com/go-resty/resty/v2.IsJSONType (inline)
+         0     0% 91.55% -11482.54kB  0.47%  github.com/go-resty/resty/v2.parseRequestHeader
+         0     0% 91.55% -18077.11kB  0.73%  github.com/go-resty/resty/v2.parseResponseBody
+         0     0% 91.55% -2289804.26kB 92.73%  github.com/k057ya/go-metrics/cmd/server.BenchmarkMetricsPipeline
+         0     0% 91.55% -84712.26kB  3.43%  github.com/k057ya/go-metrics/cmd/server.newRouter.func5
+         0     0% 91.55% -1209963.52kB 49.00%  github.com/k057ya/go-metrics/cmd/server.routerTransport.RoundTrip
+         0     0% 91.55% -2289804.31kB 92.73%  github.com/k057ya/go-metrics/internal/agent.(*HTTPClient).RequestContext
+         0     0% 91.55% -2289804.31kB 92.73%  github.com/k057ya/go-metrics/internal/agent.(*HTTPClient).RequestContext.func1
+         0     0% 91.55% -1049730.47kB 42.51%  github.com/k057ya/go-metrics/internal/agent.(*HTTPClient).useGzip.func1
+         0     0% 91.55% -2289804.31kB 92.73%  github.com/k057ya/go-metrics/internal/errorshandler.WithRetry
+         0     0% 91.55% -844629.73kB 34.21%  github.com/k057ya/go-metrics/internal/middleware.CheckAndSign.func1.1
+         0     0% 91.55% -1208726.01kB 48.95%  github.com/k057ya/go-metrics/internal/middleware.WithClientIP.func1
+         0     0% 91.55%  -319680kB 12.95%  github.com/k057ya/go-metrics/internal/middleware.compress.func1.1
+         0     0% 91.55%  -321750kB 13.03%  github.com/k057ya/go-metrics/internal/middleware.compressedWriter.Close (inline)
+         0     0% 91.55% -729894.38kB 29.56%  github.com/k057ya/go-metrics/internal/middleware.compressedWriter.Write
+         0     0% 91.55% -11593.44kB  0.47%  go.uber.org/zap.(*SugaredLogger).Infow
+         0     0% 91.55% -11593.44kB  0.47%  go.uber.org/zap.(*SugaredLogger).log
+         0     0% 91.55% -1209971.21kB 49.00%  net/http.(*Client).Do (inline)
+         0     0% 91.55% -1209971.21kB 49.00%  net/http.(*Client).do
+         0     0% 91.55% -1209971.21kB 49.00%  net/http.(*Client).send
+         0     0% 91.55% -1208726.01kB 48.95%  net/http.HandlerFunc.ServeHTTP
+         0     0% 91.55% -1209971.21kB 49.00%  net/http.send
+         0     0% 91.55% -29559.74kB  1.20%  regexp.(*Regexp).MatchString (inline)
+         0     0% 91.55% -29559.65kB  1.20%  regexp.(*Regexp).backtrack
+         0     0% 91.55% -29559.74kB  1.20%  regexp.(*Regexp).doMatch (inline)
+         0     0% 91.55% -29559.74kB  1.20%  regexp.(*Regexp).find
+         0     0% 91.55% -2289804.26kB 92.73%  testing.(*B).run1.func1
+         0     0% 91.55% -2289804.46kB 92.73%  testing.(*B).runN
+```

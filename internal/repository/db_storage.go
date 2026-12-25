@@ -15,11 +15,13 @@ import (
 	"go.uber.org/zap"
 )
 
+// DBStorage хранит метрики в PostgreSQL и повторяет запросы при временных ошибках.
 type DBStorage struct {
 	connection *sql.DB
-	log *zap.SugaredLogger
+	log        *zap.SugaredLogger
 }
 
+// List возвращает все метрики из базы данных без сортировки.
 func (storage *DBStorage) List(ctx context.Context) ([]model.Metrics, error) {
 	return storage.list(ctx)
 }
@@ -62,6 +64,7 @@ func (storage *DBStorage) list(ctx context.Context) ([]model.Metrics, error) {
 	return metrics, nil
 }
 
+// Get ищет метрику по имени и возвращает ошибку типа [NotFoundError], если записи нет.
 func (storage *DBStorage) Get(ctx context.Context, key string) (model.Metrics, error) {
 	return storage.get(ctx, key)
 }
@@ -96,6 +99,8 @@ func (storage *DBStorage) get(ctx context.Context, key string) (model.Metrics, e
 	return m, err
 }
 
+// Update создаёт или обновляет метрику по m.ID и возвращает результат записи.
+// Для существующей метрики тип должен совпадать с сохранённым.
 func (storage *DBStorage) Update(ctx context.Context, _ string, m model.Metrics) (model.Metrics, error) {
 
 	var (
@@ -116,6 +121,8 @@ func (storage *DBStorage) Update(ctx context.Context, _ string, m model.Metrics)
 	return updated, nil
 }
 
+// BatchUpdate пропускает метрики, не прошедшие проверку [model.Metrics.Validate],
+// и записывает остальные в одной транзакции в порядке поступления.
 func (storage *DBStorage) BatchUpdate(ctx context.Context, mlist []model.Metrics) ([]model.Metrics, error) {
 
 	var validated []model.Metrics
@@ -216,14 +223,18 @@ func (storage *DBStorage) upsert(ctx context.Context, mlist []model.Metrics) ([]
 	return updated, nil
 }
 
+// Ping проверяет доступность PostgreSQL с учётом срока действия ctx.
 func (storage *DBStorage) Ping(ctx context.Context) error {
 	return storage.connection.PingContext(ctx)
 }
 
+// Close закрывает пул соединений с PostgreSQL.
 func (storage *DBStorage) Close() error {
 	return storage.connection.Close()
 }
 
+// Migrate применяет к db новые миграции из каталога migrations
+// относительно текущего рабочего каталога.
 func (storage *DBStorage) Migrate(db *sql.DB) error {
 	driver, err := postgres.WithInstance(db, &postgres.Config{})
 	if err != nil {
@@ -243,6 +254,8 @@ func (storage *DBStorage) Migrate(db *sql.DB) error {
 	return nil
 }
 
+// NewDBStorage открывает соединение через драйвер pgx, проверяет его
+// и применяет миграции. После работы вызовите [DBStorage.Close].
 func NewDBStorage(dsn string, log *zap.SugaredLogger) (*DBStorage, error) {
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
@@ -254,7 +267,7 @@ func NewDBStorage(dsn string, log *zap.SugaredLogger) (*DBStorage, error) {
 	}
 	var storage = &DBStorage{
 		connection: db,
-		log: log,
+		log:        log,
 	}
 	err = storage.Migrate(db)
 	return storage, err

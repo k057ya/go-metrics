@@ -15,6 +15,8 @@ import (
 	"go.uber.org/zap"
 )
 
+// MemStorage хранит метрики в памяти и сохраняет их в файл в формате JSON.
+// Для инициализации используйте [NewMemStorage].
 type MemStorage struct {
 	dataMu         sync.Mutex
 	data           map[string]model.Metrics
@@ -24,6 +26,7 @@ type MemStorage struct {
 	log            *zap.SugaredLogger
 }
 
+// List возвращает все метрики в произвольном порядке.
 func (storage *MemStorage) List(ctx context.Context) ([]model.Metrics, error) {
 	storage.dataMu.Lock()
 	defer storage.dataMu.Unlock()
@@ -39,6 +42,7 @@ func (storage *MemStorage) list(_ context.Context) []model.Metrics {
 	return metrics
 }
 
+// Get возвращает метрику по имени или ошибку типа [NotFoundError].
 func (storage *MemStorage) Get(ctx context.Context, key string) (model.Metrics, error) {
 	storage.dataMu.Lock()
 	defer storage.dataMu.Unlock()
@@ -55,12 +59,14 @@ func (storage *MemStorage) get(_ context.Context, key string) (model.Metrics, er
 	return metric, err
 }
 
+// Update суммирует приращения counter или заменяет значение gauge.
+// При синхронном сохранении ошибка записи файла не отменяет изменение в памяти.
 func (storage *MemStorage) Update(ctx context.Context, key string, metrics model.Metrics) (model.Metrics, error) {
 
 	storage.dataMu.Lock()
 	defer storage.dataMu.Unlock()
 
-	if savedMetric, err := storage.get(ctx, key); err == nil {
+	if savedMetric, ok := storage.data[key]; ok {
 
 		if savedMetric.MType != metrics.MType {
 			return metrics, fmt.Errorf("metric type change is not supported: %s", savedMetric.MType)
@@ -91,6 +97,8 @@ func (storage *MemStorage) Update(ctx context.Context, key string, metrics model
 	return metrics, nil
 }
 
+// BatchUpdate последовательно обновляет метрики и возвращает только успешные
+// результаты. Ошибка одной метрики не прерывает обработку остальных.
 func (storage *MemStorage) BatchUpdate(ctx context.Context, mlist []model.Metrics) ([]model.Metrics, error) {
 	var updated []model.Metrics
 	for _, m := range mlist {
@@ -102,11 +110,16 @@ func (storage *MemStorage) BatchUpdate(ctx context.Context, mlist []model.Metric
 			storage.log.Warnw("error updating storage", err)
 			continue
 		}
+		// Сохраняем nil (JSON null), если в пакете нет успешных обновлений.
+		if updated == nil {
+			updated = make([]model.Metrics, 0, len(mlist))
+		}
 		updated = append(updated, m)
 	}
 	return updated, nil
 }
 
+// Delete удаляет метрику из памяти и возвращает true, если ключ теперь отсутствует.
 func (storage *MemStorage) Delete(key string) bool {
 	storage.dataMu.Lock()
 	delete(storage.data, key)
@@ -115,6 +128,7 @@ func (storage *MemStorage) Delete(key string) bool {
 	return !exists
 }
 
+// Clear удаляет все метрики из памяти и возвращает true, если хранилище пусто.
 func (storage *MemStorage) Clear() bool {
 	storage.dataMu.Lock()
 	storage.data = make(map[string]model.Metrics)
@@ -122,6 +136,7 @@ func (storage *MemStorage) Clear() bool {
 	return len(storage.data) == 0
 }
 
+// Backup перезаписывает файл резервной копии переданным набором метрик.
 func (storage *MemStorage) Backup(data []model.Metrics) error {
 	storage.backupMu.Lock()
 	defer storage.backupMu.Unlock()
@@ -130,7 +145,7 @@ func (storage *MemStorage) Backup(data []model.Metrics) error {
 		storage.log.Errorw("error opening backup file", err)
 		return err
 	}
-	defer func(){
+	defer func() {
 		err = errors.Join(err, bak.Close())
 
 		if err != nil {
@@ -157,6 +172,8 @@ func (storage *MemStorage) Backup(data []model.Metrics) error {
 	return nil
 }
 
+// Restore заменяет содержимое хранилища метриками из резервной копии.
+// Пустой файл оставляет данные в памяти без изменений.
 func (storage *MemStorage) Restore() error {
 	storage.dataMu.Lock()
 	defer storage.dataMu.Unlock()
@@ -169,7 +186,7 @@ func (storage *MemStorage) Restore() error {
 		return err
 	}
 
-	defer func(){
+	defer func() {
 		err = errors.Join(err, bak.Close())
 		if err != nil {
 			storage.log.Errorw("error closing backup file", err)
@@ -231,6 +248,10 @@ func (storage *MemStorage) openBackupFile(mask int) (*os.File, error) {
 	return file, nil
 }
 
+// NewMemStorage создаёт хранилище и загружает метрики из backupFilePath, если restore равен true.
+// Нулевой backupInterval включает сохранение после каждого обновления.
+// При положительном интервале резервные копии создаются периодически до отмены ctx.
+// Если файл открыть не удалось, хранилище пытается создать временный файл.
 func NewMemStorage(ctx context.Context, backupFilePath string, restore bool, backupInterval time.Duration, log *zap.SugaredLogger) (*MemStorage, error) {
 
 	syncBackup := backupInterval == 0
@@ -250,17 +271,21 @@ func NewMemStorage(ctx context.Context, backupFilePath string, restore bool, bac
 
 	if !syncBackup {
 		go func() {
+			timer := time.NewTimer(backupInterval)
+			defer timer.Stop()
 			for {
-				time.Sleep(backupInterval)
+				select {
+				case <-ctx.Done():
+					return
+				case <-timer.C:
+				}
 				data, err := storage.List(ctx)
 				if err != nil {
 					storage.log.Errorw("unable to list storage", err)
-					continue
-				}
-				err = storage.Backup(data)
-				if err != nil {
+				} else if err := storage.Backup(data); err != nil {
 					storage.log.Errorw("unable to backup storage", err)
 				}
+				timer.Reset(backupInterval)
 			}
 		}()
 	}

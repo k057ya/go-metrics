@@ -2,19 +2,22 @@ package middleware
 
 import (
 	"bytes"
-	"io"
 	"net/http"
 
+	"github.com/k057ya/go-metrics/internal/requestbody"
 	"github.com/k057ya/go-metrics/internal/service"
 	"go.uber.org/zap"
 )
 
+// SignedResponseWriter буферизует ответ, чтобы [CheckAndSign] мог вычислить
+// подпись тела до отправки заголовков.
 type SignedResponseWriter struct {
 	http.ResponseWriter
 	bodyBuf    bytes.Buffer
 	statusCode int
 }
 
+// Write добавляет данные в буфер и устанавливает код 200, если код ещё не задан.
 func (srw *SignedResponseWriter) Write(data []byte) (int, error) {
 	if srw.statusCode == 0 {
 		srw.WriteHeader(http.StatusOK)
@@ -22,12 +25,16 @@ func (srw *SignedResponseWriter) Write(data []byte) (int, error) {
 	return srw.bodyBuf.Write(data)
 }
 
+// WriteHeader запоминает первый переданный код ответа.
 func (srw *SignedResponseWriter) WriteHeader(statusCode int) {
 	if srw.statusCode == 0 {
 		srw.statusCode = statusCode
 	}
 }
 
+// CheckAndSign проверяет подпись запроса, если передан заголовок HashSHA256,
+// и подписывает ответы обработчика тем же ключом. Неверная подпись приводит
+// к ответу 400. Пустой signatureKey отключает обе операции.
 func CheckAndSign(signatureKey string, log *zap.SugaredLogger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		signFn := func(w http.ResponseWriter, r *http.Request) {
@@ -41,15 +48,12 @@ func CheckAndSign(signatureKey string, log *zap.SugaredLogger) func(http.Handler
 				//
 				// проверить подпись запроса
 				//
-				body, err := io.ReadAll(r.Body)
+				body, err := requestbody.Bytes(r)
 				if err != nil {
 					log.Warnw("error reading request body", err)
 					http.Error(w, "cannot read request body", http.StatusBadRequest)
 					return
 				}
-				// Восстанавливаем поток, чтобы обработчик тоже мог прочитать тело.
-				r.Body = io.NopCloser(bytes.NewReader(body))
-
 				if !service.CheckSignatureBase64(body, signatureKey, signature) {
 					http.Error(w, "invalid signature", http.StatusBadRequest)
 					return

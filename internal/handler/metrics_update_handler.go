@@ -1,16 +1,22 @@
 package handler
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/k057ya/go-metrics/internal/model"
 	"github.com/k057ya/go-metrics/internal/repository"
+	"github.com/k057ya/go-metrics/internal/requestbody"
 	"go.uber.org/zap"
 )
 
+// UpdateMetricsHandler обновляет одну метрику и возвращает её новое значение в JSON.
+// Для counter сервер прибавляет delta к текущему значению, для gauge сохраняет новое value.
+//
+// POST /update/{type}/{metric}/{value} принимает параметры из URL при Content-Type
+// text/plain или без этого заголовка. POST /update/ с Content-Type application/json
+// принимает объект [model.Metrics] в теле запроса.
 func UpdateMetricsHandler(resp http.ResponseWriter, req *http.Request, storage repository.StorageWriter, log *zap.SugaredLogger) {
 
 	var metric model.Metrics
@@ -46,16 +52,14 @@ func UpdateMetricsHandler(resp http.ResponseWriter, req *http.Request, storage r
 		}
 
 	case "application/json":
-		var buf bytes.Buffer
-		// читаем тело запроса
-		_, err := buf.ReadFrom(req.Body)
+		body, err := requestbody.Bytes(req)
 		if err != nil {
 			log.Warnw("error reading request body", err)
 			http.Error(resp, err.Error(), http.StatusBadRequest)
 			return
 		}
 		// десериализуем JSON в Metric
-		if err = json.Unmarshal(buf.Bytes(), &metric); err != nil {
+		if err = json.Unmarshal(body, &metric); err != nil {
 			log.Warnw("unable to unmarshal variable", err)
 			http.Error(resp, err.Error(), http.StatusBadRequest)
 			return
