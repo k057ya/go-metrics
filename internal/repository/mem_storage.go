@@ -65,62 +65,77 @@ func (storage *MemStorage) get(_ context.Context, key string) (model.Metrics, er
 // Update суммирует приращения counter или заменяет значение gauge.
 // При синхронном сохранении ошибка записи файла не отменяет изменение в памяти.
 func (storage *MemStorage) Update(ctx context.Context, key string, metrics model.Metrics) (model.Metrics, error) {
-
 	storage.dataMu.Lock()
 	defer storage.dataMu.Unlock()
 
+	updated, err := storage.updateLocked(key, metrics)
+	if err != nil {
+		return updated, err
+	}
+	return updated, storage.backupAfterUpdateLocked(ctx)
+}
+
+// updateLocked изменяет одну метрику в памяти. Вызывающий код держит dataMu
+// и отвечает за сохранение результата всей операции.
+func (storage *MemStorage) updateLocked(key string, metrics model.Metrics) (model.Metrics, error) {
 	if savedMetric, ok := storage.data[key]; ok {
 
 		if savedMetric.MType != metrics.MType {
 			return metrics, fmt.Errorf("metric type change is not supported: %s", savedMetric.MType)
 		}
 
-		switch metrics.MType {
-		case model.MetricsTypeCounter:
+		if metrics.MType == model.MetricsTypeCounter {
 			if metrics.Delta == nil || savedMetric.Delta == nil {
 				return metrics, errors.New("counter delta is not specified")
 			}
 
 			delta := *metrics.Delta + *savedMetric.Delta
 			metrics.Delta = &delta
-		default:
 		}
 	}
 
 	storage.data[metrics.ID] = metrics
-	storage.dirty = !storage.syncBackup
-
-	// Backup data if sync backup is on
-	if storage.syncBackup {
-		err := storage.Backup(storage.list(ctx))
-		if err != nil {
-			storage.log.Errorw("unable to backup storage", err)
-			return metrics, err
-		}
-	}
 	return metrics, nil
 }
 
-// BatchUpdate последовательно обновляет метрики и возвращает только успешные
-// результаты. Ошибка одной метрики не прерывает обработку остальных.
+func (storage *MemStorage) backupAfterUpdateLocked(ctx context.Context) error {
+	if !storage.syncBackup {
+		storage.dirty = true
+		return nil
+	}
+	err := storage.Backup(storage.list(ctx))
+	if err != nil {
+		storage.log.Errorw("unable to backup storage", "error", err)
+	}
+	return err
+}
+
+// BatchUpdate применяет пакет под одной блокировкой, пропуская ошибочные метрики.
+// При синхронном сохранении файл записывается один раз на весь пакет.
+// Ошибка записи возвращается вместе с уже применёнными изменениями.
 func (storage *MemStorage) BatchUpdate(ctx context.Context, mlist []model.Metrics) ([]model.Metrics, error) {
+	storage.dataMu.Lock()
+	defer storage.dataMu.Unlock()
+
 	var updated []model.Metrics
 	for _, m := range mlist {
 		if err := m.Validate(); err != nil {
 			continue
 		}
-		m, err := storage.Update(ctx, m.ID, m)
+		m, err := storage.updateLocked(m.ID, m)
 		if err != nil {
-			storage.log.Warnw("error updating storage", err)
+			storage.log.Warnw("error updating storage", "id", m.ID, "error", err)
 			continue
 		}
-		// Сохраняем nil (JSON null), если в пакете нет успешных обновлений.
 		if updated == nil {
 			updated = make([]model.Metrics, 0, len(mlist))
 		}
 		updated = append(updated, m)
 	}
-	return updated, nil
+	if len(updated) == 0 {
+		return nil, nil
+	}
+	return updated, storage.backupAfterUpdateLocked(ctx)
 }
 
 // Delete удаляет метрику из памяти и возвращает true, если ключ теперь отсутствует.
@@ -253,7 +268,7 @@ func (storage *MemStorage) openBackupFile(mask int) (*os.File, error) {
 }
 
 // NewMemStorage создаёт хранилище и загружает метрики из backupFilePath, если restore равен true.
-// Нулевой backupInterval включает сохранение после каждого обновления.
+// Нулевой backupInterval включает сохранение после каждой одиночной записи или пакета.
 // При положительном интервале резервные копии создаются периодически до отмены ctx.
 // Если файл открыть не удалось, хранилище пытается создать временный файл.
 // После завершения запросов вызовите [MemStorage.Close].
