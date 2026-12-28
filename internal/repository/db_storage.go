@@ -269,6 +269,8 @@ func NewDBStorage(dsn string, log *zap.SugaredLogger) (*DBStorage, error) {
 		connection: db,
 		log:        log,
 	}
-	err = storage.Migrate(db)
-	return storage, err
+	if err := storage.Migrate(db); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	return storage, nil
 }

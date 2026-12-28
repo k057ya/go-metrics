@@ -6,8 +6,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/go-chi/chi/v5"
@@ -20,6 +25,8 @@ import (
 	"github.com/k057ya/go-metrics/internal/repository"
 	"go.uber.org/zap"
 )
+
+const shutdownTimeout = 10 * time.Second
 
 // EnvConfig содержит параметры сервера, прочитанные из переменных окружения.
 type EnvConfig struct {
@@ -47,7 +54,10 @@ func main() {
 		log.Warnw("Unable to parse ENV-vars, falling back to flag values", zap.Error(err))
 	}
 
-	if err := run(log, *config.Audit); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err = run(ctx, log, *config.Audit)
+	stop()
+	if err != nil {
 		log.Errorw("Server failed", zap.Error(err))
 		_ = log.Sync()
 		os.Exit(1)
@@ -55,44 +65,83 @@ func main() {
 	_ = log.Sync()
 }
 
-func run(log *zap.SugaredLogger, audit config.AuditConfig) (runErr error) {
-	var audited *repository.AuditableStorage
-	if audit.File != "" || audit.URL != "" {
-		audited = &repository.AuditableStorage{Log: log.Named("audit")}
-		if audit.URL != "" {
-			listener, err := repository.NewHTTPAuditListener(audit.URL)
-			if err != nil {
-				return err
-			}
-			audited.AddListener(listener)
+func run(ctx context.Context, log *zap.SugaredLogger, audit config.AuditConfig) (runErr error) {
+	var listeners []repository.Listener
+	if audit.URL != "" {
+		listener, err := repository.NewHTTPAuditListener(audit.URL)
+		if err != nil {
+			return err
 		}
-		if audit.File != "" {
-			listener, err := repository.NewFileAuditListener(audit.File)
-			if err != nil {
-				return err
-			}
-			defer func() {
-				runErr = errors.Join(runErr, listener.Close())
-			}()
-			audited.AddListener(listener)
+		listeners = append(listeners, listener)
+	}
+	if audit.File != "" {
+		listener, err := repository.NewFileAuditListener(audit.File)
+		if err != nil {
+			return err
 		}
+		defer func() {
+			runErr = errors.Join(runErr, listener.Close())
+		}()
+		listeners = append(listeners, listener)
 	}
 
-	storage, err := getStorage(log)
+	base, err := getStorage(ctx, log)
 	if err != nil {
 		return fmt.Errorf("initialize storage: %w", err)
 	}
-	if audited != nil {
-		audited.Storage = storage
+	defer func() {
+		runErr = errors.Join(runErr, base.Close())
+	}()
+
+	var storage repository.Storage = base
+	if len(listeners) > 0 {
+		audited := &repository.AuditableStorage{Storage: storage, Log: log.Named("audit")}
+		for _, listener := range listeners {
+			audited.AddListener(listener)
+		}
+		// Завершаем доставку до закрытия файла аудита.
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+			defer cancel()
+			runErr = errors.Join(runErr, audited.Shutdown(ctx))
+		}()
 		storage = audited
 	}
 
-	// Init router
-	router := newRouter(storage, config.SignatureConfig.Key, log)
+	listener, err := net.Listen("tcp", config.ServerConfig.String())
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Handler: newRouter(storage, config.SignatureConfig.Key, log)}
+	log.Infof("Starting server on %s...", listener.Addr())
+	return serve(ctx, server, listener, shutdownTimeout)
+}
 
-	// Start server
-	log.Infof("Starting server on %s...", config.ServerConfig.String())
-	return http.ListenAndServe(config.ServerConfig.String(), router)
+func serve(ctx context.Context, server *http.Server, listener net.Listener, timeout time.Duration) error {
+	var serveErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		serveErr = server.Serve(listener)
+	}()
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+
+	// Даём активным запросам завершиться и при сигнале, и при ошибке приёма соединений.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	err := server.Shutdown(shutdownCtx)
+	if err != nil {
+		err = errors.Join(err, server.Close())
+	}
+	<-done
+	if errors.Is(serveErr, http.ErrServerClosed) {
+		return err
+	}
+	return errors.Join(err, serveErr)
 }
 
 func newRouter(storage repository.Storage, signatureKey string, log *zap.SugaredLogger) *chi.Mux {
@@ -156,25 +205,25 @@ func newRouter(storage repository.Storage, signatureKey string, log *zap.Sugared
 	return router
 }
 
-func getStorage(log *zap.SugaredLogger) (repository.Storage, error) {
-	var (
-		storage repository.Storage
-		err     error
-	)
+type serverStorage interface {
+	repository.Storage
+	io.Closer
+}
 
+func getStorage(ctx context.Context, log *zap.SugaredLogger) (serverStorage, error) {
 	// Init DB connection
 	if config.DatabaseConfig.Dsn != "" {
-		storage, err = repository.NewDBStorage(config.DatabaseConfig.Dsn, log.Named("db_storage"))
+		storage, err := repository.NewDBStorage(config.DatabaseConfig.Dsn, log.Named("db_storage"))
 		if err != nil {
 			log.Named("storage").Warnw("Error setting up database connection", zap.Error(err))
 		} else {
-			return storage, err
+			return storage, nil
 		}
 	}
 
 	// Init mem storage
-	storage, err = repository.NewMemStorage(
-		context.Background(),
+	storage, err := repository.NewMemStorage(
+		ctx,
 		config.StorageConfig.BackupFilePath,
 		config.StorageConfig.Restore,
 		config.StorageConfig.BackupInterval,
