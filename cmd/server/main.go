@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -37,9 +38,8 @@ func main() {
 	log, err := logger.New("info")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "cannot initialize logger:", err)
-		return
+		os.Exit(1)
 	}
-	defer log.Sync()
 
 	// Prepare config
 	parseFlags(log.Named("server_config"))
@@ -47,29 +47,44 @@ func main() {
 		log.Warnw("Unable to parse ENV-vars, falling back to flag values", zap.Error(err))
 	}
 
-	// Init storage
-	storage, err := getStorage(log)
-	if err != nil {
-		log.Errorw("Error while initializing storage", zap.Error(err))
-		return
+	if err := run(log, *config.Audit); err != nil {
+		log.Errorw("Server failed", zap.Error(err))
+		_ = log.Sync()
+		os.Exit(1)
+	}
+	_ = log.Sync()
+}
+
+func run(log *zap.SugaredLogger, audit config.AuditConfig) (runErr error) {
+	var audited *repository.AuditableStorage
+	if audit.File != "" || audit.URL != "" {
+		audited = &repository.AuditableStorage{Log: log.Named("audit")}
+		if audit.URL != "" {
+			listener, err := repository.NewHTTPAuditListener(audit.URL)
+			if err != nil {
+				return err
+			}
+			audited.AddListener(listener)
+		}
+		if audit.File != "" {
+			listener, err := repository.NewFileAuditListener(audit.File)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				runErr = errors.Join(runErr, listener.Close())
+			}()
+			audited.AddListener(listener)
+		}
 	}
 
-	// Enable audit
-	if config.Audit.File != "" || config.Audit.URL != "" {
-		auditableStorage := &repository.AuditableStorage{
-			Storage: storage,
-			Log:     log.Named("audit"),
-		}
-
-		if config.Audit.File != "" {
-			auditableStorage.AddListener(repository.NewFileAuditListener(config.Audit.File))
-		}
-
-		if config.Audit.URL != "" {
-			auditableStorage.AddListener(repository.NewHTTPAuditListener(config.Audit.URL))
-		}
-
-		storage = auditableStorage
+	storage, err := getStorage(log)
+	if err != nil {
+		return fmt.Errorf("initialize storage: %w", err)
+	}
+	if audited != nil {
+		audited.Storage = storage
+		storage = audited
 	}
 
 	// Init router
@@ -77,11 +92,7 @@ func main() {
 
 	// Start server
 	log.Infof("Starting server on %s...", config.ServerConfig.String())
-	err = http.ListenAndServe(config.ServerConfig.String(), router)
-
-	if err != nil {
-		log.Errorw("Error starting server", zap.Error(err))
-	}
+	return http.ListenAndServe(config.ServerConfig.String(), router)
 }
 
 func newRouter(storage repository.Storage, signatureKey string, log *zap.SugaredLogger) *chi.Mux {
