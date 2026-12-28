@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,9 +35,12 @@ func TestFileAuditListenerKeepsFileOpen(t *testing.T) {
 	moved := path + ".moved"
 	require.NoError(t, os.Rename(path, moved))
 	event := AuditEvent{Time: 42, Updated: []string{"Alloc"}, IP: "127.0.0.1"}
-	require.NoError(t, listener.WriteEvent(event))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, listener.WriteEvent(ctx, event), context.Canceled)
+	require.NoError(t, listener.WriteEvent(t.Context(), event))
 	require.NoError(t, listener.Close())
-	require.ErrorIs(t, listener.WriteEvent(event), os.ErrClosed)
+	require.ErrorIs(t, listener.WriteEvent(t.Context(), event), os.ErrClosed)
 	require.NoFileExists(t, path)
 	data, err := os.ReadFile(moved)
 	require.NoError(t, err)
@@ -58,7 +64,7 @@ func TestFileAuditListenerConcurrentAppend(t *testing.T) {
 			IP:      "127.0.0.1",
 		}
 		wg.Go(func() {
-			assert.NoError(t, listener.WriteEvent(events[i]))
+			assert.NoError(t, listener.WriteEvent(t.Context(), events[i]))
 		})
 	}
 	wg.Wait()
@@ -108,8 +114,8 @@ func TestHTTPAuditListener(t *testing.T) {
 		body, err := io.ReadAll(r.Body)
 		assert.NoError(t, err)
 		assert.JSONEq(t, `{"ts":42,"metrics":["Alloc","PollCount"],"ip_address":"::1"}`, string(body))
-		if r.URL.Path == "/unavailable" {
-			w.WriteHeader(http.StatusServiceUnavailable)
+		if r.URL.Path == "/forbidden" {
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		assert.Equal(t, "/audit", r.URL.Path)
@@ -119,9 +125,109 @@ func TestHTTPAuditListener(t *testing.T) {
 
 	listener, err := NewHTTPAuditListener(server.URL + "/audit")
 	require.NoError(t, err)
-	require.NoError(t, listener.WriteEvent(event))
+	require.NoError(t, listener.WriteEvent(t.Context(), event))
 
-	unavailable, err := NewHTTPAuditListener(server.URL + "/unavailable")
+	forbidden, err := NewHTTPAuditListener(server.URL + "/forbidden")
 	require.NoError(t, err)
-	require.ErrorContains(t, unavailable.WriteEvent(event), "503")
+	require.ErrorContains(t, forbidden.WriteEvent(t.Context(), event), "403")
+}
+
+type auditTransport func(*http.Request) (*http.Response, error)
+
+func (transport auditTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	return transport(req)
+}
+
+func TestHTTPAuditListenerRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		listener, err := NewHTTPAuditListener("https://receiver.test/audit")
+		require.NoError(t, err)
+		event := AuditEvent{Time: 42, Updated: []string{"Alloc"}, IP: "::1"}
+		start := time.Now()
+		var attempts []time.Duration
+		listener.client.Transport = auditTransport(func(req *http.Request) (*http.Response, error) {
+			attempts = append(attempts, time.Since(start))
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			require.JSONEq(t, `{"ts":42,"metrics":["Alloc"],"ip_address":"::1"}`, string(body))
+			switch len(attempts) {
+			case 1:
+				return nil, io.ErrUnexpectedEOF
+			case 2:
+				return &http.Response{StatusCode: http.StatusTooManyRequests, Body: http.NoBody}, nil
+			case 3:
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+			default:
+				return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+			}
+		})
+		require.NoError(t, listener.WriteEvent(t.Context(), event))
+		require.Equal(t, []time.Duration{0, 250 * time.Millisecond, 750 * time.Millisecond, 1750 * time.Millisecond}, attempts)
+	})
+}
+
+func TestHTTPAuditListenerRetryLimits(t *testing.T) {
+	for _, tt := range []struct {
+		status   int
+		attempts int
+	}{
+		{http.StatusBadRequest, 1},
+		{http.StatusTooManyRequests, 4},
+		{http.StatusServiceUnavailable, 4},
+	} {
+		t.Run(http.StatusText(tt.status), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				listener, err := NewHTTPAuditListener("http://receiver.test/audit")
+				require.NoError(t, err)
+				var attempts int
+				listener.client.Transport = auditTransport(func(*http.Request) (*http.Response, error) {
+					attempts++
+					return &http.Response{StatusCode: tt.status, Body: http.NoBody}, nil
+				})
+				err = listener.WriteEvent(t.Context(), AuditEvent{})
+				require.ErrorContains(t, err, strconv.Itoa(tt.status))
+				require.Equal(t, tt.attempts, attempts)
+			})
+		})
+	}
+}
+
+func TestHTTPAuditListenerCancelDuringBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		listener, err := NewHTTPAuditListener("http://receiver.test/audit")
+		require.NoError(t, err)
+		var attempts int
+		listener.client.Transport = auditTransport(func(*http.Request) (*http.Response, error) {
+			attempts++
+			return nil, io.EOF
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		time.AfterFunc(100*time.Millisecond, cancel)
+		start := time.Now()
+		require.ErrorIs(t, listener.WriteEvent(ctx, AuditEvent{}), context.Canceled)
+		require.Equal(t, 100*time.Millisecond, time.Since(start))
+		require.Equal(t, 1, attempts)
+	})
+}
+
+func TestHTTPAuditListenerTotalTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		listener, err := NewHTTPAuditListener("http://receiver.test/audit")
+		require.NoError(t, err)
+		var attempts int
+		listener.client.Transport = auditTransport(func(req *http.Request) (*http.Response, error) {
+			attempts++
+			if attempts == 1 {
+				return nil, io.EOF
+			}
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		})
+		start := time.Now()
+		require.ErrorIs(t, listener.WriteEvent(t.Context(), AuditEvent{}), context.DeadlineExceeded)
+		require.Equal(t, 10*time.Second, time.Since(start))
+		require.Equal(t, 2, attempts)
+	})
 }
