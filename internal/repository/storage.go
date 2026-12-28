@@ -42,3 +42,13 @@ type StorageDBPinger interface {
 	// Ping возвращает ошибку, если соединение с базой данных установить не удалось.
 	Ping(ctx context.Context) error
 }
+
+// PingDB проверяет соединение с БД или возвращает [ErrDBNotConfigured],
+// если хранилище не реализует [StorageDBPinger].
+func PingDB(ctx context.Context, storage Storage) error {
+	pinger, ok := storage.(StorageDBPinger)
+	if !ok {
+		return ErrDBNotConfigured
+	}
+	return pinger.Ping(ctx)
+}

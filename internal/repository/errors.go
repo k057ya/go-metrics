@@ -1,5 +1,10 @@
 package repository
 
+import "errors"
+
+// ErrDBNotConfigured означает, что хранилище не поддерживает проверку соединения с БД.
+var ErrDBNotConfigured = errors.New("database storage is not configured")
+
 // NotFoundError сообщает, что в хранилище нет метрики с запрошенным именем.
 type NotFoundError struct {
 	Err error

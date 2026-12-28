@@ -1,5 +1,5 @@
-// Package context передаёт IP-адрес клиента через контекст запроса для аудита.
-package context
+// Package requestcontext передаёт IP-адрес клиента через контекст запроса для аудита.
+package requestcontext
 
 import "context"
 

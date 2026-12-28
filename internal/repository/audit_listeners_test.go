@@ -2,6 +2,7 @@ package repository
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,7 +26,7 @@ func TestFileAuditListenerConcurrentAppend(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range events {
 		events[i] = AuditEvent{
-			Time:    time.Unix(int64(i), 0).UTC(),
+			Time:    int64(i),
 			Updated: []string{"metric\n" + strconv.Itoa(i)},
 			IP:      "127.0.0.1",
 		}
@@ -51,16 +51,16 @@ func TestFileAuditListenerConcurrentAppend(t *testing.T) {
 
 func TestHTTPAuditListener(t *testing.T) {
 	event := AuditEvent{
-		Time:    time.Unix(42, 0).UTC(),
+		Time:    42,
 		Updated: []string{"Alloc", "PollCount"},
 		IP:      "::1",
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
-		var got AuditEvent
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&got))
-		assert.Equal(t, event, got)
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.JSONEq(t, `{"ts":42,"metrics":["Alloc","PollCount"],"ip_address":"::1"}`, string(body))
 		if r.URL.Path == "/unavailable" {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
