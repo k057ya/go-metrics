@@ -9,10 +9,13 @@ import (
 	"syscall"
 )
 
+// NetworkErrorClassifier различает временные сетевые сбои, ошибки адресации
+// и ошибки проверки сертификатов.
 type NetworkErrorClassifier struct {
 	BaseClassifier
 }
 
+// NewNetworkErrorClassifier создаёт классификатор сетевых ошибок.
 func NewNetworkErrorClassifier() *NetworkErrorClassifier {
 	return &NetworkErrorClassifier{
 		BaseClassifier: NewBaseClassifier(classifyNetworkError),

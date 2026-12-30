@@ -1,11 +1,18 @@
+// Command server принимает HTTP-запросы на запись и чтение метрик.
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/go-chi/chi/v5"
@@ -19,6 +26,9 @@ import (
 	"go.uber.org/zap"
 )
 
+const shutdownTimeout = 10 * time.Second
+
+// EnvConfig содержит параметры сервера, прочитанные из переменных окружения.
 type EnvConfig struct {
 	Address       string `env:"ADDRESS"`
 	StoreInterval string `env:"STORE_INTERVAL"`
@@ -35,9 +45,8 @@ func main() {
 	log, err := logger.New("info")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "cannot initialize logger:", err)
-		return
+		os.Exit(1)
 	}
-	defer log.Sync()
 
 	// Prepare config
 	parseFlags(log.Named("server_config"))
@@ -45,41 +54,100 @@ func main() {
 		log.Warnw("Unable to parse ENV-vars, falling back to flag values", zap.Error(err))
 	}
 
-	// Init storage
-	storage, err := getStorage(log)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err = run(ctx, log, *config.Audit)
+	stop()
 	if err != nil {
-		log.Errorw("Error while initializing storage", zap.Error(err))
-		return
+		log.Errorw("Server failed", zap.Error(err))
+		_ = log.Sync()
+		os.Exit(1)
+	}
+	_ = log.Sync()
+}
+
+func run(ctx context.Context, log *zap.SugaredLogger, audit config.AuditConfig) (runErr error) {
+	var listeners []repository.Listener
+	if audit.URL != "" {
+		listener, err := repository.NewHTTPAuditListener(audit.URL)
+		if err != nil {
+			return err
+		}
+		listeners = append(listeners, listener)
+	}
+	if audit.File != "" {
+		listener, err := repository.NewFileAuditListener(audit.File)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			runErr = errors.Join(runErr, listener.Close())
+		}()
+		listeners = append(listeners, listener)
 	}
 
-	// Enable audit
-	if config.Audit.File != "" || config.Audit.URL != "" {
-		auditableStorage := &repository.AuditableStorage{
-			Storage: storage,
-			Log:     log.Named("audit"),
-		}
-
-		if config.Audit.File != "" {
-			auditableStorage.AddListener(repository.NewFileAuditListener(config.Audit.File))
-		}
-
-		if config.Audit.URL != "" {
-			auditableStorage.AddListener(repository.NewHTTPAuditListener(config.Audit.URL))
-		}
-
-		storage = auditableStorage
-	}
-
-	// Init router
-	router := newRouter(storage, config.SignatureConfig.Key, log)
-
-	// Start server
-	log.Infof("Starting server on %s...", config.ServerConfig.String())
-	err = http.ListenAndServe(config.ServerConfig.String(), router)
-
+	base, err := getStorage(ctx, log)
 	if err != nil {
-		log.Errorw("Error starting server", zap.Error(err))
+		return fmt.Errorf("initialize storage: %w", err)
 	}
+	defer func() {
+		runErr = errors.Join(runErr, base.Close())
+	}()
+
+	var storage repository.Storage = base
+	if len(listeners) > 0 {
+		audited := &repository.AuditableStorage{Storage: storage, Log: log.Named("audit")}
+		for _, listener := range listeners {
+			audited.AddListener(listener)
+		}
+		// Завершаем доставку до закрытия файла аудита.
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+			defer cancel()
+			runErr = errors.Join(runErr, audited.Shutdown(ctx))
+		}()
+		storage = audited
+	}
+
+	listener, err := net.Listen("tcp", config.ServerConfig.String())
+	if err != nil {
+		return err
+	}
+	server := &http.Server{
+		Handler:           newRouter(storage, config.SignatureConfig.Key, log),
+		ReadHeaderTimeout: 3 * time.Second,
+		ReadTimeout:       8 * time.Second,
+		WriteTimeout:      20 * time.Second,
+		IdleTimeout:       15 * time.Second,
+	}
+	log.Infof("Starting server on %s...", listener.Addr())
+	return serve(ctx, server, listener, shutdownTimeout)
+}
+
+func serve(ctx context.Context, server *http.Server, listener net.Listener, timeout time.Duration) error {
+	var serveErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		serveErr = server.Serve(listener)
+	}()
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+
+	// Даём активным запросам завершиться и при сигнале, и при ошибке приёма соединений.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	err := server.Shutdown(shutdownCtx)
+	if err != nil {
+		err = errors.Join(err, server.Close())
+	}
+	<-done
+	if errors.Is(serveErr, http.ErrServerClosed) {
+		return err
+	}
+	return errors.Join(err, serveErr)
 }
 
 func newRouter(storage repository.Storage, signatureKey string, log *zap.SugaredLogger) *chi.Mux {
@@ -92,7 +160,7 @@ func newRouter(storage repository.Storage, signatureKey string, log *zap.Sugared
 
 	// - gzip compression middleware
 	router.Use(middleware.Compress(log.Named("gzip")))
-	// If key provided - require and validate signature header, sign responses
+	// При наличии ключа проверяем переданные подписи и подписываем ответы.
 	if signatureKey != "" {
 		router.Use(middleware.CheckAndSign(signatureKey, log.Named("signer")))
 	}
@@ -143,25 +211,25 @@ func newRouter(storage repository.Storage, signatureKey string, log *zap.Sugared
 	return router
 }
 
-func getStorage(log *zap.SugaredLogger) (repository.Storage, error) {
-	var (
-		storage repository.Storage
-		err     error
-	)
+type serverStorage interface {
+	repository.Storage
+	io.Closer
+}
 
+func getStorage(ctx context.Context, log *zap.SugaredLogger) (serverStorage, error) {
 	// Init DB connection
 	if config.DatabaseConfig.Dsn != "" {
-		storage, err = repository.NewDBStorage(config.DatabaseConfig.Dsn, log.Named("db_storage"))
+		storage, err := repository.NewDBStorage(config.DatabaseConfig.Dsn, log.Named("db_storage"))
 		if err != nil {
 			log.Named("storage").Warnw("Error setting up database connection", zap.Error(err))
 		} else {
-			return storage, err
+			return storage, nil
 		}
 	}
 
 	// Init mem storage
-	storage, err = repository.NewMemStorage(
-		context.Background(),
+	storage, err := repository.NewMemStorage(
+		ctx,
 		config.StorageConfig.BackupFilePath,
 		config.StorageConfig.Restore,
 		config.StorageConfig.BackupInterval,

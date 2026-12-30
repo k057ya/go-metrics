@@ -15,15 +15,21 @@ import (
 	"go.uber.org/zap"
 )
 
+// MemStorage хранит метрики в памяти и сохраняет их в файл в формате JSON.
+// Для инициализации используйте [NewMemStorage].
 type MemStorage struct {
 	dataMu         sync.Mutex
 	data           map[string]model.Metrics
+	dirty          bool
 	backupFilePath string
 	syncBackup     bool
 	backupMu       sync.Mutex
+	stopBackup     context.CancelFunc
+	backupWG       sync.WaitGroup
 	log            *zap.SugaredLogger
 }
 
+// List возвращает все метрики в произвольном порядке.
 func (storage *MemStorage) List(ctx context.Context) ([]model.Metrics, error) {
 	storage.dataMu.Lock()
 	defer storage.dataMu.Unlock()
@@ -39,6 +45,7 @@ func (storage *MemStorage) list(_ context.Context) []model.Metrics {
 	return metrics
 }
 
+// Get возвращает метрику по имени или ошибку типа [NotFoundError].
 func (storage *MemStorage) Get(ctx context.Context, key string) (model.Metrics, error) {
 	storage.dataMu.Lock()
 	defer storage.dataMu.Unlock()
@@ -55,78 +62,106 @@ func (storage *MemStorage) get(_ context.Context, key string) (model.Metrics, er
 	return metric, err
 }
 
+// Update суммирует приращения counter или заменяет значение gauge.
+// При синхронном сохранении ошибка записи файла не отменяет изменение в памяти.
 func (storage *MemStorage) Update(ctx context.Context, key string, metrics model.Metrics) (model.Metrics, error) {
-
 	storage.dataMu.Lock()
 	defer storage.dataMu.Unlock()
 
+	updated, err := storage.updateLocked(key, metrics)
+	if err != nil {
+		return updated, err
+	}
+	return updated, storage.backupAfterUpdateLocked(ctx)
+}
+
+// updateLocked изменяет одну метрику в памяти. Вызывающий код держит dataMu
+// и отвечает за сохранение результата всей операции.
+func (storage *MemStorage) updateLocked(key string, metrics model.Metrics) (model.Metrics, error) {
 	if savedMetric, ok := storage.data[key]; ok {
 
 		if savedMetric.MType != metrics.MType {
 			return metrics, fmt.Errorf("metric type change is not supported: %s", savedMetric.MType)
 		}
 
-		switch metrics.MType {
-		case model.MetricsTypeCounter:
+		if metrics.MType == model.MetricsTypeCounter {
 			if metrics.Delta == nil || savedMetric.Delta == nil {
 				return metrics, errors.New("counter delta is not specified")
 			}
 
 			delta := *metrics.Delta + *savedMetric.Delta
 			metrics.Delta = &delta
-		default:
 		}
 	}
 
 	storage.data[metrics.ID] = metrics
-
-	// Backup data if sync backup is on
-	if storage.syncBackup {
-		err := storage.Backup(storage.list(ctx))
-		if err != nil {
-			storage.log.Errorw("unable to backup storage", err)
-			return metrics, err
-		}
-	}
 	return metrics, nil
 }
 
+func (storage *MemStorage) backupAfterUpdateLocked(ctx context.Context) error {
+	if !storage.syncBackup {
+		storage.dirty = true
+		return nil
+	}
+	err := storage.Backup(storage.list(ctx))
+	if err != nil {
+		storage.log.Errorw("unable to backup storage", "error", err)
+	}
+	return err
+}
+
+// BatchUpdate применяет пакет под одной блокировкой, пропуская ошибочные метрики.
+// При синхронном сохранении файл записывается один раз на весь пакет.
+// Ошибка записи возвращается вместе с уже применёнными изменениями.
 func (storage *MemStorage) BatchUpdate(ctx context.Context, mlist []model.Metrics) ([]model.Metrics, error) {
+	storage.dataMu.Lock()
+	defer storage.dataMu.Unlock()
+
 	var updated []model.Metrics
 	for _, m := range mlist {
 		if err := m.Validate(); err != nil {
 			continue
 		}
-		m, err := storage.Update(ctx, m.ID, m)
+		m, err := storage.updateLocked(m.ID, m)
 		if err != nil {
-			storage.log.Warnw("error updating storage", err)
+			storage.log.Warnw("error updating storage", "id", m.ID, "error", err)
 			continue
 		}
-		// Сохраняем nil (JSON null), если в пакете нет успешных обновлений.
 		if updated == nil {
 			updated = make([]model.Metrics, 0, len(mlist))
 		}
 		updated = append(updated, m)
 	}
-	return updated, nil
+	if len(updated) == 0 {
+		return nil, nil
+	}
+	return updated, storage.backupAfterUpdateLocked(ctx)
 }
 
+// Delete удаляет метрику из памяти и возвращает true, если ключ теперь отсутствует.
 func (storage *MemStorage) Delete(key string) bool {
 	storage.dataMu.Lock()
-	delete(storage.data, key)
 	defer storage.dataMu.Unlock()
-	_, exists := storage.data[key]
-	return !exists
+	if _, exists := storage.data[key]; exists {
+		delete(storage.data, key)
+		storage.dirty = true
+	}
+	return true
 }
 
+// Clear удаляет все метрики из памяти и возвращает true, если хранилище пусто.
 func (storage *MemStorage) Clear() bool {
 	storage.dataMu.Lock()
-	storage.data = make(map[string]model.Metrics)
 	defer storage.dataMu.Unlock()
-	return len(storage.data) == 0
+	if len(storage.data) > 0 {
+		storage.data = make(map[string]model.Metrics)
+		storage.dirty = true
+	}
+	return true
 }
 
-func (storage *MemStorage) Backup(data []model.Metrics) error {
+// Backup перезаписывает файл резервной копии переданным набором метрик.
+func (storage *MemStorage) Backup(data []model.Metrics) (err error) {
 	storage.backupMu.Lock()
 	defer storage.backupMu.Unlock()
 	bak, err := storage.openBackupFile(os.O_RDWR | os.O_CREATE)
@@ -134,13 +169,7 @@ func (storage *MemStorage) Backup(data []model.Metrics) error {
 		storage.log.Errorw("error opening backup file", err)
 		return err
 	}
-	defer func() {
-		err = errors.Join(err, bak.Close())
-
-		if err != nil {
-			storage.log.Errorw("error closing backup file", err)
-		}
-	}()
+	defer func() { err = errors.Join(err, bak.Close()) }()
 
 	list, err := json.Marshal(data)
 	if err != nil {
@@ -161,6 +190,8 @@ func (storage *MemStorage) Backup(data []model.Metrics) error {
 	return nil
 }
 
+// Restore заменяет содержимое хранилища метриками из резервной копии.
+// Пустой файл оставляет данные в памяти без изменений.
 func (storage *MemStorage) Restore() error {
 	storage.dataMu.Lock()
 	defer storage.dataMu.Unlock()
@@ -204,6 +235,7 @@ func (storage *MemStorage) Restore() error {
 	}
 
 	storage.data = restored
+	storage.dirty = false
 	return nil
 }
 
@@ -235,6 +267,11 @@ func (storage *MemStorage) openBackupFile(mask int) (*os.File, error) {
 	return file, nil
 }
 
+// NewMemStorage создаёт хранилище и загружает метрики из backupFilePath, если restore равен true.
+// Нулевой backupInterval включает сохранение после каждой одиночной записи или пакета.
+// При положительном интервале резервные копии создаются периодически до отмены ctx.
+// Если файл открыть не удалось, хранилище пытается создать временный файл.
+// После завершения запросов вызовите [MemStorage.Close].
 func NewMemStorage(ctx context.Context, backupFilePath string, restore bool, backupInterval time.Duration, log *zap.SugaredLogger) (*MemStorage, error) {
 
 	syncBackup := backupInterval == 0
@@ -253,7 +290,9 @@ func NewMemStorage(ctx context.Context, backupFilePath string, restore bool, bac
 	}
 
 	if !syncBackup {
-		go func() {
+		ctx, cancel := context.WithCancel(ctx)
+		storage.stopBackup = cancel
+		storage.backupWG.Go(func() {
 			timer := time.NewTimer(backupInterval)
 			defer timer.Stop()
 			for {
@@ -262,16 +301,47 @@ func NewMemStorage(ctx context.Context, backupFilePath string, restore bool, bac
 					return
 				case <-timer.C:
 				}
-				data, err := storage.List(ctx)
-				if err != nil {
-					storage.log.Errorw("unable to list storage", err)
-				} else if err := storage.Backup(data); err != nil {
-					storage.log.Errorw("unable to backup storage", err)
+				if err := storage.saveSnapshot(ctx, false); err != nil {
+					storage.log.Errorw("unable to backup storage", "error", err)
 				}
 				timer.Reset(backupInterval)
 			}
-		}()
+		})
 	}
 
 	return storage, nil
+}
+
+func (storage *MemStorage) saveSnapshot(ctx context.Context, final bool) error {
+	storage.dataMu.Lock()
+	if final && !storage.dirty {
+		storage.dataMu.Unlock()
+		return nil
+	}
+	data := storage.list(ctx)
+	// Новые записи во время сохранения снова выставят dirty.
+	storage.dirty = false
+	storage.dataMu.Unlock()
+
+	if err := storage.Backup(data); err != nil {
+		storage.dataMu.Lock()
+		storage.dirty = true
+		storage.dataMu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// Close останавливает периодическое сохранение, дожидается текущей записи
+// и сохраняет оставшиеся изменения, если задан путь к файлу.
+func (storage *MemStorage) Close() error {
+	if storage.stopBackup == nil {
+		return nil
+	}
+	storage.stopBackup()
+	storage.backupWG.Wait()
+	if storage.backupFilePath == "" {
+		return nil
+	}
+	return storage.saveSnapshot(context.Background(), true)
 }

@@ -9,6 +9,8 @@ import (
 	"go.uber.org/zap"
 )
 
+// ListAllMetrics отвечает на GET / страницей HTML со значениями метрик
+// и ссылками на них. При ошибке чтения хранилища возвращает 500.
 func ListAllMetrics(resp http.ResponseWriter, req *http.Request, storage repository.StorageLister, log *zap.SugaredLogger) {
 	metrics, err := storage.List(req.Context())
 	if err != nil {

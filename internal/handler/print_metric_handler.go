@@ -12,6 +12,12 @@ import (
 	"go.uber.org/zap"
 )
 
+// PrintMetricHandler ищет метрику по типу и имени из GET /value/{type}/{metric}
+// или из полей type и id в JSON-теле POST /value/. Если метрика не найдена
+// или тип не совпадает, возвращает 404.
+//
+// При Content-Type application/json в запросе ответ содержит объект [model.Metrics].
+// При text/plain или без заголовка ответ содержит только числовое значение.
 func PrintMetricHandler(resp http.ResponseWriter, req *http.Request, storage repository.StorageReader, log *zap.SugaredLogger) {
 
 	var metricName string

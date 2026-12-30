@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"path/filepath"
 	"strconv"
 	"testing"
 
@@ -42,6 +43,20 @@ func BenchmarkMemStorage(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
 			updated, err := storage.BatchUpdate(ctx, batch)
+			if err != nil || len(updated) != len(batch) {
+				b.Fatalf("updated %d of %d metrics: %v", len(updated), len(batch), err)
+			}
+		}
+	})
+	b.Run("BatchUpdateSync", func(b *testing.B) {
+		path := filepath.Join(b.TempDir(), "metrics.json")
+		syncStorage, err := NewMemStorage(ctx, path, false, 0, storage.log)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.ReportAllocs()
+		for b.Loop() {
+			updated, err := syncStorage.BatchUpdate(ctx, batch)
 			if err != nil || len(updated) != len(batch) {
 				b.Fatalf("updated %d of %d metrics: %v", len(updated), len(batch), err)
 			}

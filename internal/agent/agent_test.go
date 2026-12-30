@@ -28,7 +28,7 @@ func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, 
 
 func TestFetchMetrics(t *testing.T) {
 
-	 agent := Agent{Log: log}
+	agent := Agent{Log: log}
 
 	tests := []struct {
 		name     string

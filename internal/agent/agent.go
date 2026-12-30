@@ -1,3 +1,5 @@
+// Package agent собирает метрики среды выполнения Go и операционной системы
+// и отправляет их на сервер пакетами.
 package agent
 
 import (
@@ -23,10 +25,14 @@ import (
 	"go.uber.org/zap"
 )
 
+// HTTPClient отправляет метрики в формате JSON со сжатием gzip.
 type HTTPClient struct {
 	*resty.Client
 }
 
+// NewHTTPClient создаёт клиент с базовым адресом baseURL и таймаутом 10 секунд.
+// Если signatureKey задан, клиент подписывает тело до сжатия и передаёт
+// подпись в заголовке HashSHA256.
 func NewHTTPClient(baseURL string, signatureKey string) HTTPClient {
 	c := HTTPClient{resty.New().
 		SetTimeout(10*time.Second).
@@ -81,10 +87,15 @@ func (c *HTTPClient) useGzip() {
 	})
 }
 
+// Request отправляет JSON методом POST с фоновым контекстом.
+// Для отмены запроса используйте [HTTPClient.RequestContext].
 func (c *HTTPClient) Request(url string, body []byte) (*resty.Response, error) {
 	return c.RequestContext(context.Background(), url, body)
 }
 
+// RequestContext отправляет JSON методом POST и при временной сетевой ошибке
+// повторяет запрос до трёх раз. Отмена ctx прерывает запрос или ожидание повтора.
+// Код HTTP-ответа проверяет вызывающая сторона.
 func (c *HTTPClient) RequestContext(ctx context.Context, url string, body []byte) (*resty.Response, error) {
 
 	var response *resty.Response
@@ -109,6 +120,8 @@ func (c *HTTPClient) RequestContext(ctx context.Context, url string, body []byte
 	return response, err
 }
 
+// Agent задаёт клиент, интервалы сбора и отправки метрик и число
+// параллельных отправителей для [Run].
 type Agent struct {
 	Client         HTTPClient
 	Log            *zap.SugaredLogger
@@ -118,12 +131,16 @@ type Agent struct {
 	WorkerCount    int
 }
 
+// Metric хранит результат измерения в строковом виде до преобразования
+// в [model.Metrics] для отправки на сервер.
 type Metric struct {
 	ID    string `json:"id"`
 	Type  string `json:"type"`
 	Value string `json:"value"`
 }
 
+// New создаёт агента для отправки метрик на clientAddress.
+// Пустой clientKey отключает подпись запросов, а nil вместо log — журналирование.
 func New(
 	clientAddress string,
 	clientKey string,
@@ -150,6 +167,10 @@ func New(
 	}
 }
 
+// Run собирает и отправляет метрики до отмены ctx. После отмены агент
+// даёт отправителям пять секунд на завершение накопленных запросов.
+// Если время истекло, Run отменяет запросы, дожидается остановки отправителей
+// и возвращает ошибку, оборачивающую [context.DeadlineExceeded].
 func Run(ctx context.Context, agent Agent) error {
 
 	if agent.ReportInterval <= 0 || agent.PollInterval <= 0 || agent.ReportInterval < agent.PollInterval {

@@ -1,3 +1,5 @@
+// Package middleware дополняет HTTP-обработчики сервера журналированием,
+// сжатием, проверкой подписей и определением IP-адреса клиента.
 package middleware
 
 import (
@@ -17,14 +19,17 @@ type compressedWriter struct {
 	zw *gzip.Writer
 }
 
+// Header возвращает заголовки исходного ответа.
 func (c compressedWriter) Header() http.Header {
 	return c.w.Header()
 }
 
+// Write записывает данные в поток gzip.
 func (c compressedWriter) Write(bytes []byte) (int, error) {
 	return c.zw.Write(bytes)
 }
 
+// WriteHeader устанавливает Content-Encoding gzip и отправляет код ответа.
 func (c compressedWriter) WriteHeader(statusCode int) {
 	c.w.Header().Set("Content-Encoding", "gzip")
 	c.w.WriteHeader(statusCode)
@@ -35,6 +40,9 @@ type compressedReader struct {
 	input bufio.Reader
 }
 
+// Compress распаковывает тело запроса с Content-Encoding gzip и сжимает ответ,
+// если клиент указал gzip в Accept-Encoding. Обработка включена для запросов
+// с Content-Type application/json, text/html или без указания типа.
 func Compress(log *zap.SugaredLogger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return compress(next, log)
