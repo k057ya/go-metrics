@@ -112,7 +112,13 @@ func run(ctx context.Context, log *zap.SugaredLogger, audit config.AuditConfig) 
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: newRouter(storage, config.SignatureConfig.Key, log)}
+	server := &http.Server{
+		Handler:           newRouter(storage, config.SignatureConfig.Key, log),
+		ReadHeaderTimeout: 3 * time.Second,
+		ReadTimeout:       8 * time.Second,
+		WriteTimeout:      20 * time.Second,
+		IdleTimeout:       15 * time.Second,
+	}
 	log.Infof("Starting server on %s...", listener.Addr())
 	return serve(ctx, server, listener, shutdownTimeout)
 }
