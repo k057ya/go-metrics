@@ -14,7 +14,7 @@ func PingDB(resp http.ResponseWriter, req *http.Request, storage repository.Stor
 
 	pinger, ok := storage.(repository.StorageDBPinger)
 
-	if !ok  {
+	if !ok {
 		http.Error(resp, "database storage is not configured",
 			http.StatusInternalServerError)
 		return
