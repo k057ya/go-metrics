@@ -1,12 +1,12 @@
 package handler
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 
 	"github.com/k057ya/go-metrics/internal/model"
 	"github.com/k057ya/go-metrics/internal/repository"
+	"github.com/k057ya/go-metrics/internal/requestbody"
 	"go.uber.org/zap"
 )
 
@@ -14,16 +14,14 @@ func UpdateBatchHandler(resp http.ResponseWriter, req *http.Request, storage rep
 
 	var mlist []model.Metrics
 
-	var buf bytes.Buffer
-	// читаем тело запроса
-	_, err := buf.ReadFrom(req.Body)
+	body, err := requestbody.Bytes(req)
 	if err != nil {
 		log.Warnw("error reading request body", err)
 		http.Error(resp, err.Error(), http.StatusBadRequest)
 		return
 	}
 	// десериализуем JSON в mlist
-	if err = json.Unmarshal(buf.Bytes(), &mlist); err != nil {
+	if err = json.Unmarshal(body, &mlist); err != nil {
 		log.Warnw("unable to unmarshal variable", err)
 		http.Error(resp, err.Error(), http.StatusBadRequest)
 		return

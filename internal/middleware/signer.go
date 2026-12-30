@@ -2,9 +2,9 @@ package middleware
 
 import (
 	"bytes"
-	"io"
 	"net/http"
 
+	"github.com/k057ya/go-metrics/internal/requestbody"
 	"github.com/k057ya/go-metrics/internal/service"
 	"go.uber.org/zap"
 )
@@ -41,15 +41,12 @@ func CheckAndSign(signatureKey string, log *zap.SugaredLogger) func(http.Handler
 				//
 				// проверить подпись запроса
 				//
-				body, err := io.ReadAll(r.Body)
+				body, err := requestbody.Bytes(r)
 				if err != nil {
 					log.Warnw("error reading request body", err)
 					http.Error(w, "cannot read request body", http.StatusBadRequest)
 					return
 				}
-				// Восстанавливаем поток, чтобы обработчик тоже мог прочитать тело.
-				r.Body = io.NopCloser(bytes.NewReader(body))
-
 				if !service.CheckSignatureBase64(body, signatureKey, signature) {
 					http.Error(w, "invalid signature", http.StatusBadRequest)
 					return

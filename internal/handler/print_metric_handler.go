@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/k057ya/go-metrics/internal/model"
 	"github.com/k057ya/go-metrics/internal/repository"
+	"github.com/k057ya/go-metrics/internal/requestbody"
 	"go.uber.org/zap"
 )
 
@@ -20,16 +20,14 @@ func PrintMetricHandler(resp http.ResponseWriter, req *http.Request, storage rep
 	if req.Method == http.MethodPost {
 		// POST JSON
 		var rm model.Metrics
-		var buf bytes.Buffer
-		// читаем тело запроса
-		_, err := buf.ReadFrom(req.Body)
+		body, err := requestbody.Bytes(req)
 		if err != nil {
 			log.Errorw("error reading body", err)
 			http.Error(resp, err.Error(), http.StatusBadRequest)
 			return
 		}
 		// десериализуем JSON в RequestMetric
-		if err = json.Unmarshal(buf.Bytes(), &rm); err != nil {
+		if err = json.Unmarshal(body, &rm); err != nil {
 			log.Warnw("error unmarsalling body", err)
 			http.Error(resp, err.Error(), http.StatusBadRequest)
 			return

@@ -359,6 +359,7 @@ func TestMetrics_Parse(t *testing.T) {
 			err := metric.Parse(test.args.value)
 			if test.want.err != false {
 				require.EqualError(t, err, test.want.errMessage)
+				assert.Equal(t, test.fields.metric, metric)
 				return
 			}
 
