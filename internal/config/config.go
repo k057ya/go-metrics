@@ -137,3 +137,11 @@ type Signature struct {
 }
 
 var SignatureConfig = &Signature{}
+
+
+type AuditConfig struct {
+	File string
+	URL string
+}
+
+var Audit = &AuditConfig{}
